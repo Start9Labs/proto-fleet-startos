@@ -1,4 +1,4 @@
-import { backup, SubContainer } from '@start9labs/start-sdk'
+import { backup, SubContainer, utils } from '@start9labs/start-sdk'
 import { storeJson } from './fileModels/store.json'
 import { manifest } from './manifest'
 import { sdk } from './sdk'
@@ -64,11 +64,14 @@ async function withPostgres(
           { user: 'postgres', timeout: null },
         )
       } catch (e) {
+        const error = utils.asError(e)
         const tail = await sub
-          .exec(['tail', '-n', '20', pgLog])
-          .then(({ stdout }) => String(stdout).trim())
-        const error = e instanceof Error ? e : new Error(String(e))
-        error.message += `\n${tail}`
+          .execFail(['tail', '-n', '20', pgLog], { user: 'postgres' })
+          .then(
+            ({ stdout }) => String(stdout).trim(),
+            () => '',
+          )
+        if (tail) error.message += `\n${tail}`
         throw error
       }
       await fn(sub, (sql) =>
