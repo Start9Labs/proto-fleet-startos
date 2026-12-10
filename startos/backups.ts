@@ -13,7 +13,7 @@ const pgLog = '/tmp/postgres.log'
 
 const dbMounts = () =>
   sdk.Mounts.of().mountVolume({
-    volumeId: 'db',
+    volume: sdk.volumes.db,
     subpath: null,
     mountpoint: pgMount,
     readonly: false,

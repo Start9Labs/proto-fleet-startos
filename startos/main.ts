@@ -30,19 +30,19 @@ export const main = sdk.setupMain(async ({ effects }) => {
 
   const fleetMounts = sdk.Mounts.of()
     .mountVolume({
-      volumeId: 'main',
+      volume: sdk.volumes.main,
       subpath: 'firmware',
       mountpoint: '/app/firmware',
       readonly: false,
     })
     .mountVolume({
-      volumeId: 'main',
+      volume: sdk.volumes.main,
       subpath: 'command-artifacts',
       mountpoint: '/app/command-artifacts',
       readonly: false,
     })
     .mountVolume({
-      volumeId: 'main',
+      volume: sdk.volumes.main,
       subpath: 'logs',
       mountpoint: '/app/logs',
       readonly: false,
@@ -57,7 +57,7 @@ export const main = sdk.setupMain(async ({ effects }) => {
     effects,
     { imageId: 'timescaledb' },
     sdk.Mounts.of().mountVolume({
-      volumeId: 'db',
+      volume: sdk.volumes.db,
       subpath: null,
       mountpoint: pgMount,
       readonly: false,
