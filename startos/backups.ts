@@ -8,6 +8,8 @@ const pgdata = `${pgMount}${pgdataPath}`
 const dumpFile = `/backup-target/${dbName}-db.dump`
 // Dumps are staged off the backup FUSE mount, which silently drops pg_dump's writes.
 const tmpDump = `/tmp/${dbName}-db.dump`
+// PostgreSQL must not hold pg_ctl's output streams open.
+const pgLog = '/tmp/postgres.log'
 
 const dbMounts = () =>
   sdk.Mounts.of().mountVolume({
@@ -44,20 +46,31 @@ async function withPostgres(
       await sub.exec(['rm', '-f', `${pgdata}/postmaster.pid`], {
         user: 'postgres',
       })
-      await sub.execFail(
-        [
-          'pg_ctl',
-          'start',
-          '-w',
-          '-t',
-          '120',
-          '-D',
-          pgdata,
-          '-o',
-          '-c listen_addresses= -c shared_preload_libraries=timescaledb,pg_stat_statements',
-        ],
-        { user: 'postgres', timeout: null },
-      )
+      try {
+        await sub.execFail(
+          [
+            'pg_ctl',
+            'start',
+            '-w',
+            '-t',
+            '120',
+            '-D',
+            pgdata,
+            '-l',
+            pgLog,
+            '-o',
+            '-c listen_addresses= -c shared_preload_libraries=timescaledb,pg_stat_statements',
+          ],
+          { user: 'postgres', timeout: null },
+        )
+      } catch (e) {
+        const tail = await sub
+          .exec(['tail', '-n', '20', pgLog])
+          .then(({ stdout }) => String(stdout).trim())
+        const error = e instanceof Error ? e : new Error(String(e))
+        error.message += `\n${tail}`
+        throw error
+      }
       await fn(sub, (sql) =>
         sub.execFail(
           [
