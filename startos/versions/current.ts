@@ -1,13 +1,13 @@
 import { IMPOSSIBLE, VersionInfo } from '@start9labs/start-sdk'
 
 export const current = VersionInfo.of({
-  version: '0.6.0:0',
+  version: '0.6.0:1',
   releaseNotes: {
-    en_US: 'Initial release for StartOS',
-    es_ES: 'Lanzamiento inicial para StartOS',
-    de_DE: 'Erstveröffentlichung für StartOS',
-    pl_PL: 'Pierwsze wydanie dla StartOS',
-    fr_FR: 'Version initiale pour StartOS',
+    en_US: 'Maintenance release with no user-visible changes.',
+    es_ES: 'Versión de mantenimiento sin cambios visibles para el usuario.',
+    de_DE: 'Wartungsversion ohne für Nutzer sichtbare Änderungen.',
+    pl_PL: 'Wydanie konserwacyjne bez zmian widocznych dla użytkownika.',
+    fr_FR: 'Version de maintenance sans changement visible pour l’utilisateur.',
   },
   migrations: {
     up: async ({ effects }) => {},

@@ -1,4 +1,4 @@
-import { backup, SubContainer } from '@start9labs/start-sdk'
+import { backup, SubContainer, utils } from '@start9labs/start-sdk'
 import { storeJson } from './fileModels/store.json'
 import { manifest } from './manifest'
 import { sdk } from './sdk'
@@ -8,10 +8,12 @@ const pgdata = `${pgMount}${pgdataPath}`
 const dumpFile = `/backup-target/${dbName}-db.dump`
 // Dumps are staged off the backup FUSE mount, which silently drops pg_dump's writes.
 const tmpDump = `/tmp/${dbName}-db.dump`
+// PostgreSQL must not hold pg_ctl's output streams open.
+const pgLog = '/tmp/postgres.log'
 
 const dbMounts = () =>
   sdk.Mounts.of().mountVolume({
-    volumeId: 'db',
+    volume: sdk.volumes.db,
     subpath: null,
     mountpoint: pgMount,
     readonly: false,
@@ -44,20 +46,34 @@ async function withPostgres(
       await sub.exec(['rm', '-f', `${pgdata}/postmaster.pid`], {
         user: 'postgres',
       })
-      await sub.execFail(
-        [
-          'pg_ctl',
-          'start',
-          '-w',
-          '-t',
-          '120',
-          '-D',
-          pgdata,
-          '-o',
-          '-c listen_addresses= -c shared_preload_libraries=timescaledb,pg_stat_statements',
-        ],
-        { user: 'postgres', timeout: null },
-      )
+      try {
+        await sub.execFail(
+          [
+            'pg_ctl',
+            'start',
+            '-w',
+            '-t',
+            '120',
+            '-D',
+            pgdata,
+            '-l',
+            pgLog,
+            '-o',
+            '-c listen_addresses= -c shared_preload_libraries=timescaledb,pg_stat_statements',
+          ],
+          { user: 'postgres', timeout: null },
+        )
+      } catch (e) {
+        const error = utils.asError(e)
+        const tail = await sub
+          .execFail(['tail', '-n', '20', pgLog], { user: 'postgres' })
+          .then(
+            ({ stdout }) => String(stdout).trim(),
+            () => '',
+          )
+        if (tail) error.message += `\n${tail}`
+        throw error
+      }
       await fn(sub, (sql) =>
         sub.execFail(
           [
