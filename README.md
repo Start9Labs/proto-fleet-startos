@@ -62,7 +62,9 @@ Two volumes: one for the database, one for everything else.
 
 ### Updating from 0.6
 
-The 0.7.0 migration starts PostgreSQL in a temporary container, runs upstream's `fleet-db-transition migrate`, then `fleet-db-transition import-pool-configurations` for the organization. The import copies the pools saved in 0.6 to 0.7's pool configurations and reads each paired miner's current pools, up to 20 seconds per miner, without changing them. Its report is logged as `Pool import report:`; `Unresolved` lists the miners it could not read, which need a pool configuration assigned in Proto Fleet. The same migration runs after restoring a 0.6 backup.
+The 0.7.0 migration starts PostgreSQL in a temporary container, runs upstream's `fleet-db-transition migrate`, then `fleet-db-transition import-pool-configurations` for the organization. The import copies the pools saved in 0.6 to 0.7's pool configurations and logs a `Pool import report:`. It does not read or change the miners: 0.7 classifies a device only when it next discovers it, and the importer skips unclassified devices. Miners keep their current pools and need a pool configuration assigned in Proto Fleet.
+
+If a saved pool cannot be imported, the update stops instead of hiding it from the new UI. The error names the pool: correct or delete it in 0.6 and retry. The same migration runs when updating a restored 0.6 backup or reinstalling with 0.6 data retained by a soft uninstall.
 
 ## File Models
 

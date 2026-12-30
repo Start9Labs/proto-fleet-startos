@@ -5,12 +5,13 @@ import { sdk } from './sdk'
 import {
   adminUsername,
   apiPort,
+  dbMounts,
   dbName,
   dbUser,
   fleetdDbEnv,
   parseEnvFile,
-  pgMount,
   pgdata,
+  pgHost,
   postgresArgs,
   profileDefaults,
   uiPort,
@@ -56,12 +57,7 @@ export const main = sdk.setupMain(async ({ effects }) => {
   const dbSub = sdk.SubContainer.of(
     effects,
     { imageId: 'timescaledb' },
-    sdk.Mounts.of().mountVolume({
-      volume: sdk.volumes.db,
-      subpath: null,
-      mountpoint: pgMount,
-      readonly: false,
-    }),
+    dbMounts(),
     'timescaledb',
   )
 
@@ -109,7 +105,7 @@ export const main = sdk.setupMain(async ({ effects }) => {
           fn: async () =>
             (
               await dbSub.exec(
-                ['pg_isready', '-h', '127.0.0.1', '-U', dbUser, '-d', dbName],
+                ['pg_isready', '-h', pgHost, '-U', dbUser, '-d', dbName],
                 { user: 'postgres' },
               )
             ).exitCode === 0

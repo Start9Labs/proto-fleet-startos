@@ -1,16 +1,24 @@
 import { SubContainer, utils } from '@start9labs/start-sdk'
+import { access } from 'node:fs/promises'
 import { manifest } from './manifest'
 import { sdk } from './sdk'
 
 export const uiPort = 80
 export const apiPort = 4000
 export const pgPort = 5432
+export const pgHost = '127.0.0.1'
 export const dbName = 'fleet'
 export const dbUser = 'fleet'
 export const adminUsername = 'admin'
 
-export const pgMount = '/home/postgres/pgdata'
-export const pgdata = `${pgMount}/data`
+const pgMount = '/home/postgres/pgdata'
+const pgDataSubpath = 'data'
+export const pgdata = `${pgMount}/${pgDataSubpath}`
+
+const pgSettings = [
+  `listen_addresses=${pgHost}`,
+  'shared_preload_libraries=timescaledb,pg_stat_statements',
+]
 
 export const profiles = ['mini', 'standard', 'max'] as const
 export type Profile = (typeof profiles)[number]
@@ -63,7 +71,7 @@ export function parseEnvFile(text: string): Record<string, string> {
 // The postgres command-line flags upstream's docker-compose.base.yaml passes.
 export function postgresArgs(p: Record<string, string>): string[] {
   return [
-    `listen_addresses=127.0.0.1`,
+    ...pgSettings,
     `max_connections=${p.PG_MAX_CONNECTIONS}`,
     `shared_buffers=${p.PG_SHARED_BUFFERS}`,
     `effective_cache_size=${p.PG_EFFECTIVE_CACHE_SIZE}`,
@@ -84,7 +92,6 @@ export function postgresArgs(p: Record<string, string>): string[] {
     `max_parallel_workers=${p.PG_MAX_PARALLEL_WORKERS}`,
     `max_parallel_maintenance_workers=${p.PG_MAX_PARALLEL_MAINTENANCE_WORKERS}`,
     `timescaledb.max_background_workers=${p.PG_TS_MAX_BACKGROUND_WORKERS}`,
-    'shared_preload_libraries=timescaledb,pg_stat_statements',
     'pg_stat_statements.track_utility=off',
     `track_io_timing=${p.PG_TRACK_IO_TIMING}`,
     `log_min_duration_statement=${p.PG_LOG_MIN_DURATION_STATEMENT}`,
@@ -94,7 +101,7 @@ export function postgresArgs(p: Record<string, string>): string[] {
 }
 
 export const fleetdDbEnv = (dbPassword: string) => ({
-  DB_ADDRESS: `127.0.0.1:${pgPort}`,
+  DB_ADDRESS: `${pgHost}:${pgPort}`,
   DB_NAME: dbName,
   DB_USERNAME: dbUser,
   DB_PASSWORD: dbPassword,
@@ -104,24 +111,35 @@ export const fleetdDbEnv = (dbPassword: string) => ({
 // Must run before fleetd touches a database an older image created.
 export const updateExtensionsCommand: [string, ...string[]] = [
   'sh',
-  '-c',
+  '-ec',
   `for ext in timescaledb timescaledb_toolkit; do
-             if [ "$(psql -XtA -U ${dbUser} -d ${dbName} -c "SELECT 1 FROM pg_extension WHERE extname='$ext'")" = 1 ]; then
-               psql -X -v ON_ERROR_STOP=1 -U ${dbUser} -d ${dbName} -c "ALTER EXTENSION $ext UPDATE"
-             fi
-           done`,
+  installed=$(psql -XtA -v ON_ERROR_STOP=1 -U ${dbUser} -d ${dbName} -c "SELECT 1 FROM pg_extension WHERE extname='$ext'")
+  if [ "$installed" = 1 ]; then
+    psql -X -v ON_ERROR_STOP=1 -U ${dbUser} -d ${dbName} -c "ALTER EXTENSION $ext UPDATE"
+  fi
+done`,
 ]
 
 // PostgreSQL must not hold pg_ctl's output streams open.
 const pgLog = '/tmp/postgres.log'
 
-const dbMounts = () =>
+export const dbMounts = () =>
   sdk.Mounts.of().mountVolume({
     volume: sdk.volumes.db,
     subpath: null,
     mountpoint: pgMount,
     readonly: false,
   })
+
+export async function hasPostgresData() {
+  try {
+    await access(sdk.volumes.db.subpath(`${pgDataSubpath}/PG_VERSION`))
+    return true
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
+    throw error
+  }
+}
 
 // Runs `fn` against a temporary PostgreSQL, reachable by other subcontainers on
 // 127.0.0.1. The timescaledb daemon must be stopped.
@@ -164,7 +182,7 @@ export async function withPostgres(
             '-l',
             pgLog,
             '-o',
-            '-c listen_addresses=127.0.0.1 -c shared_preload_libraries=timescaledb,pg_stat_statements',
+            pgSettings.map((setting) => `-c ${setting}`).join(' '),
           ],
           { user: 'postgres', timeout: null },
         )

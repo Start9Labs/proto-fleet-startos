@@ -1,15 +1,80 @@
-import { IMPOSSIBLE, VersionInfo } from '@start9labs/start-sdk'
-import { access } from 'node:fs/promises'
+import { IMPOSSIBLE, SubContainer, VersionInfo, z } from '@start9labs/start-sdk'
 import { storeJson } from '../fileModels/store.json'
+import type { manifest } from '../manifest'
 import { sdk } from '../sdk'
-import { fleetdDbEnv, updateExtensionsCommand, withPostgres } from '../utils'
+import {
+  fleetdDbEnv,
+  hasPostgresData,
+  updateExtensionsCommand,
+  withPostgres,
+} from '../utils'
+
+const poolImportReport = z.object({
+  Unresolved: z
+    .array(
+      z.object({
+        Source: z.object({ Kind: z.string(), ID: z.string() }),
+        Reason: z.string(),
+      }),
+    )
+    .nullable(),
+})
+
+async function importPools(
+  fleet: SubContainer<typeof manifest>,
+  env: Record<string, string>,
+  organizationId: string,
+  psql: (sql: string) => Promise<{ stdout: string | Buffer }>,
+) {
+  const result = await fleet.exec(
+    [
+      '/app/fleet-db-transition',
+      'import-pool-configurations',
+      `--organization-id=${organizationId}`,
+    ],
+    { env, timeout: null },
+  )
+  const output = result.stdout.toString().trim()
+  if (result.exitCode !== 1 || !output) result.throw()
+
+  const { Unresolved } = poolImportReport.parse(JSON.parse(output))
+  const unresolved = Unresolved ?? []
+  if (unresolved.length === 0) result.throw()
+
+  // Only device readback is optional during pool import.
+  const blocked = unresolved.filter(
+    ({ Source }) => Source.Kind !== 'device_readback',
+  )
+  if (blocked.length > 0) {
+    const names = new Map(
+      (await psql('SELECT id, pool_name FROM pool')).stdout
+        .toString()
+        .split('\n')
+        .map((row) => {
+          const separator = row.indexOf('|')
+          return [row.slice(0, separator), row.slice(separator + 1)] as const
+        }),
+    )
+    const details = blocked
+      .map(({ Source, Reason }) =>
+        Source.Kind === 'operator_pool'
+          ? `Saved pool "${names.get(Source.ID) ?? Source.ID}": ${Reason}`
+          : `${Source.Kind} ${Source.ID}: ${Reason}`,
+      )
+      .join('\n')
+    throw new Error(
+      `Some saved pools cannot be moved to Proto Fleet 0.7.0. Correct or delete them in Proto Fleet, then update again.\n${details}`,
+    )
+  }
+  console.info(`Pool import report: ${output}`)
+}
 
 export const current = VersionInfo.of({
   version: '0.7.0:0',
   releaseNotes: {
-    en_US: `Updated Proto Fleet to 0.7.0. Back up Proto Fleet before you update: the database is converted and cannot be downgraded. The update takes longer with a large history or many miners that are switched off.
+    en_US: `Updated Proto Fleet to 0.7.0. Back up Proto Fleet before you update: the database is converted and cannot be downgraded. The update takes longer with a large history.
 
-- Saved mining pools move to the new pool configurations. Leave your miners switched on during the update, so that their current pool settings are linked too. Any miner that could not be read keeps mining, and can be assigned a configuration in Proto Fleet.
+- Saved mining pools move to the new pool configurations. Your miners keep mining to their current pools; assign them a configuration in Proto Fleet to manage those pools from there.
 - New: filter and sort miners by pool configuration
 - New: schedules link to the results of the commands they ran
 - Fix: pools can be configured when Proto Fleet is opened over plain HTTP
@@ -17,9 +82,9 @@ export const current = VersionInfo.of({
 - Security: miner connections reject redirects, and credentials are kept out of the server logs
 
 [Full release notes](https://github.com/block/proto-fleet/releases/tag/v0.7.0)`,
-    es_ES: `Proto Fleet actualizado a 0.7.0. Haga una copia de seguridad de Proto Fleet antes de actualizar: la base de datos se convierte y no se puede volver a una versión anterior. La actualización tarda más con un historial grande o con muchos mineros apagados.
+    es_ES: `Proto Fleet actualizado a 0.7.0. Haga una copia de seguridad de Proto Fleet antes de actualizar: la base de datos se convierte y no se puede volver a una versión anterior. La actualización tarda más con un historial grande.
 
-- Los pools de minería guardados pasan a las nuevas configuraciones de pool. Deje sus mineros encendidos durante la actualización para que también se vinculen sus ajustes de pool actuales. Un minero que no se haya podido leer sigue minando y se le puede asignar una configuración en Proto Fleet.
+- Los pools de minería guardados pasan a las nuevas configuraciones de pool. Sus mineros siguen minando en sus pools actuales; asígneles una configuración en Proto Fleet para gestionar esos pools desde allí.
 - Novedad: filtrar y ordenar los mineros por configuración de pool
 - Novedad: las programaciones enlazan con los resultados de los comandos que ejecutaron
 - Corrección: se pueden configurar pools cuando Proto Fleet se abre por HTTP sin cifrar
@@ -27,9 +92,9 @@ export const current = VersionInfo.of({
 - Seguridad: las conexiones con los mineros rechazan redirecciones y las credenciales no aparecen en los registros del servidor
 
 [Notas de la versión completas](https://github.com/block/proto-fleet/releases/tag/v0.7.0)`,
-    de_DE: `Proto Fleet auf 0.7.0 aktualisiert. Sichern Sie Proto Fleet vor dem Update: Die Datenbank wird umgewandelt und lässt sich nicht zurückstufen. Mit großem Verlauf oder vielen ausgeschalteten Minern dauert das Update länger.
+    de_DE: `Proto Fleet auf 0.7.0 aktualisiert. Sichern Sie Proto Fleet vor dem Update: Die Datenbank wird umgewandelt und lässt sich nicht zurückstufen. Mit großem Verlauf dauert das Update länger.
 
-- Gespeicherte Mining-Pools werden in die neuen Pool-Konfigurationen übernommen. Lassen Sie Ihre Miner während des Updates eingeschaltet, damit auch ihre aktuellen Pool-Einstellungen verknüpft werden. Ein Miner, der nicht gelesen werden konnte, schürft weiter und kann in Proto Fleet einer Konfiguration zugewiesen werden.
+- Gespeicherte Mining-Pools werden in die neuen Pool-Konfigurationen übernommen. Ihre Miner schürfen weiter auf ihren aktuellen Pools; weisen Sie ihnen in Proto Fleet eine Konfiguration zu, um diese Pools dort zu verwalten.
 - Neu: Miner nach Pool-Konfiguration filtern und sortieren
 - Neu: Zeitpläne verlinken auf die Ergebnisse der ausgeführten Befehle
 - Behoben: Pools lassen sich konfigurieren, wenn Proto Fleet über einfaches HTTP geöffnet wird
@@ -37,9 +102,9 @@ export const current = VersionInfo.of({
 - Sicherheit: Verbindungen zu Minern lehnen Weiterleitungen ab, und Zugangsdaten erscheinen nicht mehr in den Serverprotokollen
 
 [Vollständige Versionshinweise](https://github.com/block/proto-fleet/releases/tag/v0.7.0)`,
-    pl_PL: `Zaktualizowano Proto Fleet do 0.7.0. Przed aktualizacją wykonaj kopię zapasową Proto Fleet: baza danych jest konwertowana i nie można wrócić do starszej wersji. Aktualizacja trwa dłużej przy dużej historii lub wielu wyłączonych koparkach.
+    pl_PL: `Zaktualizowano Proto Fleet do 0.7.0. Przed aktualizacją wykonaj kopię zapasową Proto Fleet: baza danych jest konwertowana i nie można wrócić do starszej wersji. Aktualizacja trwa dłużej przy dużej historii.
 
-- Zapisane pule wydobywcze są przenoszone do nowych konfiguracji pul. Pozostaw koparki włączone podczas aktualizacji, aby powiązać także ich bieżące ustawienia pul. Koparka, której nie udało się odczytać, nadal kopie i można jej przypisać konfigurację w Proto Fleet.
+- Zapisane pule wydobywcze są przenoszone do nowych konfiguracji pul. Koparki nadal kopią w swoich obecnych pulach; przypisz im konfigurację w Proto Fleet, aby zarządzać tymi pulami z tego miejsca.
 - Nowość: filtrowanie i sortowanie koparek według konfiguracji puli
 - Nowość: harmonogramy prowadzą do wyników wykonanych poleceń
 - Poprawka: pule można konfigurować, gdy Proto Fleet jest otwarte przez zwykłe HTTP
@@ -47,9 +112,9 @@ export const current = VersionInfo.of({
 - Bezpieczeństwo: połączenia z koparkami odrzucają przekierowania, a dane logowania nie trafiają do dzienników serwera
 
 [Pełne informacje o wydaniu](https://github.com/block/proto-fleet/releases/tag/v0.7.0)`,
-    fr_FR: `Proto Fleet mis à jour vers 0.7.0. Sauvegardez Proto Fleet avant la mise à jour : la base de données est convertie et ne peut pas revenir à une version antérieure. La mise à jour est plus longue avec un historique volumineux ou de nombreux mineurs éteints.
+    fr_FR: `Proto Fleet mis à jour vers 0.7.0. Sauvegardez Proto Fleet avant la mise à jour : la base de données est convertie et ne peut pas revenir à une version antérieure. La mise à jour est plus longue avec un historique volumineux.
 
-- Les pools de minage enregistrés passent dans les nouvelles configurations de pool. Laissez vos mineurs allumés pendant la mise à jour afin que leurs réglages de pool actuels soient aussi associés. Un mineur qui n’a pas pu être lu continue de miner et peut recevoir une configuration dans Proto Fleet.
+- Les pools de minage enregistrés passent dans les nouvelles configurations de pool. Vos mineurs continuent de miner sur leurs pools actuels ; attribuez-leur une configuration dans Proto Fleet pour gérer ces pools depuis celui-ci.
 - Nouveau : filtrer et trier les mineurs par configuration de pool
 - Nouveau : les planifications renvoient aux résultats des commandes exécutées
 - Correction : les pools peuvent être configurés lorsque Proto Fleet est ouvert en HTTP simple
@@ -62,13 +127,7 @@ export const current = VersionInfo.of({
     // 0.7.0 no longer reads the pools 0.6 saved. Upstream's importer copies them
     // to the new pool configurations, and must run before fleetd first starts.
     up: async ({ effects }) => {
-      const hasDatabase = await access(
-        sdk.volumes.db.subpath('data/PG_VERSION'),
-      ).then(
-        () => true,
-        () => false,
-      )
-      if (!hasDatabase) return
+      if (!(await hasPostgresData())) return
 
       const { dbPassword, encryptMasterKey } = (await storeJson.read().once())!
       const env = {
@@ -95,23 +154,7 @@ export const current = VersionInfo.of({
             })
             const { stdout } = await psql('SELECT id FROM organization')
             for (const id of stdout.toString().split('\n').filter(Boolean)) {
-              const res = await fleet.exec(
-                [
-                  '/app/fleet-db-transition',
-                  'import-pool-configurations',
-                  `--organization-id=${id}`,
-                ],
-                { env, timeout: null },
-              )
-              // It also exits nonzero, after committing the rest, when it
-              // reports miners it could not read.
-              const report = res.stdout.toString().trim()
-              if (res.exitCode !== 0 && !report) {
-                throw new Error(
-                  `Importing the saved pools failed: ${res.stderr.toString()}`,
-                )
-              }
-              console.info(`Pool import report: ${report}`)
+              await importPools(fleet, env, id, psql)
             }
           },
         )
