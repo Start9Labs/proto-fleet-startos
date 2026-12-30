@@ -23,7 +23,7 @@ const poolImportReport = z.object({
 async function importPools(
   fleet: SubContainer<typeof manifest>,
   env: Record<string, string>,
-  organizationId: string,
+  organizationId: bigint,
   psql: (sql: string) => Promise<{ stdout: string | Buffer }>,
 ) {
   const result = await fleet.exec(
@@ -46,21 +46,19 @@ async function importPools(
     ({ Source }) => Source.Kind !== 'device_readback',
   )
   if (blocked.length > 0) {
-    const names = new Map(
-      (await psql('SELECT id, pool_name FROM pool')).stdout
-        .toString()
-        .split('\n')
-        .map((row) => {
-          const separator = row.indexOf('|')
-          return [row.slice(0, separator), row.slice(separator + 1)] as const
-        }),
-    )
+    const { stdout } = await psql(`
+      SELECT COALESCE(jsonb_object_agg(id, pool_name), '{}')
+      FROM pool WHERE org_id = ${organizationId}
+    `)
+    const names = z
+      .record(z.string(), z.string())
+      .parse(JSON.parse(stdout.toString()))
     const details = blocked
-      .map(({ Source, Reason }) =>
-        Source.Kind === 'operator_pool'
-          ? `Saved pool "${names.get(Source.ID) ?? Source.ID}": ${Reason}`
-          : `${Source.Kind} ${Source.ID}: ${Reason}`,
-      )
+      .map(({ Source: { Kind, ID }, Reason }) => {
+        if (Kind !== 'operator_pool') return `${Kind} ${ID}: ${Reason}`
+        const name = names[ID] ? ` ${JSON.stringify(names[ID])}` : ''
+        return `Saved pool${name} (ID ${ID}): ${Reason}`
+      })
       .join('\n')
     throw new Error(
       `Some saved pools cannot be moved to Proto Fleet 0.7.0. Correct or delete them in Proto Fleet, then update again.\n${details}`,
@@ -154,7 +152,7 @@ export const current = VersionInfo.of({
             })
             const { stdout } = await psql('SELECT id FROM organization')
             for (const id of stdout.toString().split('\n').filter(Boolean)) {
-              await importPools(fleet, env, id, psql)
+              await importPools(fleet, env, BigInt(id), psql)
             }
           },
         )
