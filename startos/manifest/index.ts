@@ -20,6 +20,14 @@ export const manifest = setupManifest({
       source: {
         dockerBuild: {
           workdir: 'proto-fleet/server/timescaledb',
+          // Never lower the TimescaleDB or toolkit version: a database cannot
+          // open on an image older than the one that last ran it.
+          buildArgs: {
+            PG_VERSION: '18.7-1.pgdg24.04+5',
+            PGVECTOR_VERSION: '1.0.0-1.pgdg24.04+1',
+            TIMESCALEDB_VERSION: '2.32.3~ubuntu24.04-1807',
+            TOOLKIT_VERSION: '1:1.30.0~ubuntu24.04',
+          },
         },
       },
       arch: ['x86_64', 'aarch64'],

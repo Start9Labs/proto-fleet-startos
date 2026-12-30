@@ -1,3 +1,7 @@
+import { SubContainer, utils } from '@start9labs/start-sdk'
+import { manifest } from './manifest'
+import { sdk } from './sdk'
+
 export const uiPort = 80
 export const apiPort = 4000
 export const pgPort = 5432
@@ -6,7 +10,7 @@ export const dbUser = 'fleet'
 export const adminUsername = 'admin'
 
 export const pgMount = '/home/postgres/pgdata'
-export const pgdataPath = '/data'
+export const pgdata = `${pgMount}/data`
 
 export const profiles = ['mini', 'standard', 'max'] as const
 export type Profile = (typeof profiles)[number]
@@ -39,7 +43,7 @@ export const profileDefaults: Record<string, string> = {
   TELEMETRY_FETCH_INTERVAL: '5s',
   TELEMETRY_STALENESS_THRESHOLD: '20s',
   TELEMETRY_CONCURRENCY_LIMIT: '1500',
-  TELEMETRY_METRIC_TIMEOUT: '5s',
+  TELEMETRY_METRIC_TIMEOUT: '8s',
   TIMESCALEDB_QUERY_TIMEOUT: '60s',
   TIMESCALEDB_MAX_TIME_SERIES_ROWS: '100000',
   TIMESCALEDB_ASYNC_METRIC_COMMIT: 'false',
@@ -87,4 +91,118 @@ export function postgresArgs(p: Record<string, string>): string[] {
     'log_parameter_max_length=0',
     'log_parameter_max_length_on_error=0',
   ].flatMap((a) => ['-c', a])
+}
+
+export const fleetdDbEnv = (dbPassword: string) => ({
+  DB_ADDRESS: `127.0.0.1:${pgPort}`,
+  DB_NAME: dbName,
+  DB_USERNAME: dbUser,
+  DB_PASSWORD: dbPassword,
+  DB_SSL_MODE: 'disable',
+})
+
+// Must run before fleetd touches a database an older image created.
+export const updateExtensionsCommand: [string, ...string[]] = [
+  'sh',
+  '-c',
+  `for ext in timescaledb timescaledb_toolkit; do
+             if [ "$(psql -XtA -U ${dbUser} -d ${dbName} -c "SELECT 1 FROM pg_extension WHERE extname='$ext'")" = 1 ]; then
+               psql -X -v ON_ERROR_STOP=1 -U ${dbUser} -d ${dbName} -c "ALTER EXTENSION $ext UPDATE"
+             fi
+           done`,
+]
+
+// PostgreSQL must not hold pg_ctl's output streams open.
+const pgLog = '/tmp/postgres.log'
+
+const dbMounts = () =>
+  sdk.Mounts.of().mountVolume({
+    volume: sdk.volumes.db,
+    subpath: null,
+    mountpoint: pgMount,
+    readonly: false,
+  })
+
+// Runs `fn` against a temporary PostgreSQL, reachable by other subcontainers on
+// 127.0.0.1. The timescaledb daemon must be stopped.
+export async function withPostgres(
+  effects: Parameters<typeof SubContainer.withTemp>[0],
+  name: string,
+  fn: (
+    sub: SubContainer<typeof manifest>,
+    psql: (sql: string) => Promise<{ stdout: string | Buffer }>,
+  ) => Promise<void>,
+  init?: (sub: SubContainer<typeof manifest>) => Promise<void>,
+) {
+  await sdk.SubContainer.withTemp(
+    effects,
+    { imageId: 'timescaledb' },
+    dbMounts(),
+    name,
+    async (sub) => {
+      await sub.execFail(['mkdir', '-p', '/var/run/postgresql'])
+      await sub.execFail(
+        ['chown', '-R', 'postgres:postgres', pgMount, '/var/run/postgresql'],
+        {
+          timeout: null,
+        },
+      )
+      await init?.(sub)
+      await sub.exec(['rm', '-f', `${pgdata}/postmaster.pid`], {
+        user: 'postgres',
+      })
+      try {
+        await sub.execFail(
+          [
+            'pg_ctl',
+            'start',
+            '-w',
+            '-t',
+            '120',
+            '-D',
+            pgdata,
+            '-l',
+            pgLog,
+            '-o',
+            '-c listen_addresses=127.0.0.1 -c shared_preload_libraries=timescaledb,pg_stat_statements',
+          ],
+          { user: 'postgres', timeout: null },
+        )
+      } catch (e) {
+        const error = utils.asError(e)
+        const tail = await sub
+          .execFail(['tail', '-n', '20', pgLog], { user: 'postgres' })
+          .then(
+            ({ stdout }) => String(stdout).trim(),
+            () => '',
+          )
+        if (tail) error.message += `\n${tail}`
+        throw error
+      }
+      await fn(sub, (sql) =>
+        sub.execFail(
+          [
+            'psql',
+            '-XtA',
+            '-v',
+            'ON_ERROR_STOP=1',
+            '-U',
+            dbUser,
+            '-d',
+            dbName,
+            '-c',
+            sql,
+          ],
+          {
+            user: 'postgres',
+            timeout: null,
+          },
+        ),
+      )
+      await sub.execFail(['pg_ctl', 'stop', '-w', '-t', '120', '-D', pgdata], {
+        user: 'postgres',
+        timeout: null,
+      })
+    },
+  )
 }

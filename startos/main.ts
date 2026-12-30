@@ -1,4 +1,4 @@
-import { fleetdDbEnv, resetAdminPassword } from './actions/setAdminPassword'
+import { resetAdminPassword } from './actions/setAdminPassword'
 import { storeJson } from './fileModels/store.json'
 import { i18n } from './i18n'
 import { sdk } from './sdk'
@@ -7,26 +7,26 @@ import {
   apiPort,
   dbName,
   dbUser,
+  fleetdDbEnv,
   parseEnvFile,
   pgMount,
-  pgdataPath,
+  pgdata,
   postgresArgs,
   profileDefaults,
   uiPort,
+  updateExtensionsCommand,
 } from './utils'
 
 export const main = sdk.setupMain(async ({ effects }) => {
   console.info(i18n('Starting Proto Fleet!'))
 
-  const { dbPassword, authSecretKey, encryptMasterKey, profile } =
-    (await storeJson
-      .read((s) => ({
-        dbPassword: s.dbPassword,
-        authSecretKey: s.authSecretKey,
-        encryptMasterKey: s.encryptMasterKey,
-        profile: s.profile,
-      }))
-      .const(effects))!
+  const { dbPassword, encryptMasterKey, profile } = (await storeJson
+    .read((s) => ({
+      dbPassword: s.dbPassword,
+      encryptMasterKey: s.encryptMasterKey,
+      profile: s.profile,
+    }))
+    .const(effects))!
 
   const fleetMounts = sdk.Mounts.of()
     .mountVolume({
@@ -95,7 +95,7 @@ export const main = sdk.setupMain(async ({ effects }) => {
             ...postgresArgs(tuning),
           ],
           env: {
-            PGDATA: `${pgMount}${pgdataPath}`,
+            PGDATA: pgdata,
             POSTGRES_DB: dbName,
             POSTGRES_USER: dbUser,
             POSTGRES_PASSWORD: dbPassword,
@@ -124,15 +124,7 @@ export const main = sdk.setupMain(async ({ effects }) => {
       .addOneshot('update-extensions', {
         subcontainer: dbSub,
         exec: {
-          command: [
-            'sh',
-            '-c',
-            `for ext in timescaledb timescaledb_toolkit; do
-             if [ "$(psql -XtA -U ${dbUser} -d ${dbName} -c "SELECT 1 FROM pg_extension WHERE extname='$ext'")" = 1 ]; then
-               psql -X -v ON_ERROR_STOP=1 -U ${dbUser} -d ${dbName} -c "ALTER EXTENSION $ext UPDATE"
-             fi
-           done`,
-          ],
+          command: updateExtensionsCommand,
           user: 'postgres',
         },
         requires: ['timescaledb'],
@@ -146,8 +138,6 @@ export const main = sdk.setupMain(async ({ effects }) => {
             // Upstream's nginx.conf proxies to localhost, which resolves to ::1 first.
             HTTP_LISTEN_ADDRESS: `[::1]:${apiPort}`,
             HTTP_TRUSTED_PROXY_CIDRS: '127.0.0.1/32,::1/128',
-            AUTH_CLIENT_SECRET_KEY: authSecretKey,
-            AUTH_CLIENT_EXPIRATION_PERIOD: '24h',
             ENCRYPT_SERVICE_MASTER_KEY: encryptMasterKey,
             // Tor serves the UI over plain HTTP, where a Secure cookie is dropped.
             SESSION_COOKIE_SECURE: 'false',

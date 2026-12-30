@@ -34,10 +34,10 @@
 
 Upstream publishes no container images, only release assets and an install script that builds images locally, so both images are built by the package.
 
-| Image         | Source                                                                                                                                                              |
-| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `fleet`       | `nginx` on Alpine with `gcompat`, plus upstream's prebuilt `fleetd` and miner plugins (proto, antminer, asic-rs) and its static web client, from the GitHub release |
-| `timescaledb` | Upstream's own `server/timescaledb/Dockerfile` (PostgreSQL, TimescaleDB, timescaledb_toolkit), built from the `proto-fleet` submodule                               |
+| Image         | Source                                                                                                                                                                                      |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `fleet`       | `nginx` on Alpine with `gcompat`, plus upstream's prebuilt `fleetd`, `fleet-db-transition` and miner plugins (proto, antminer, asic-rs) and its static web client, from the GitHub release  |
+| `timescaledb` | Upstream's own `server/timescaledb/Dockerfile` (PostgreSQL, TimescaleDB, timescaledb_toolkit), built from the `proto-fleet` submodule at the versions pinned in `startos/manifest/index.ts` |
 
 Architectures: x86_64, aarch64.
 
@@ -60,19 +60,23 @@ Two volumes: one for the database, one for everything else.
 | `db`   | `/home/postgres/pgdata` (`timescaledb`) | the PostgreSQL cluster, PGDATA at `data/`: users, paired miners and their encrypted credentials, telemetry, activity |
 | `main` | subpaths mounted into `fleetd`          | `store.json`; `firmware/` → `/app/firmware`; `command-artifacts/` → `/app/command-artifacts`; `logs/` → `/app/logs`  |
 
+### Updating from 0.6
+
+The 0.7.0 migration starts PostgreSQL in a temporary container, runs upstream's `fleet-db-transition migrate`, then `fleet-db-transition import-pool-configurations` for the organization. The import copies the pools saved in 0.6 to 0.7's pool configurations and reads each paired miner's current pools, up to 20 seconds per miner, without changing them. Its report is logged as `Pool import report:`; `Unresolved` lists the miners it could not read, which need a pool configuration assigned in Proto Fleet. The same migration runs after restoring a 0.6 backup.
+
 ## File Models
 
 The package writes no Proto Fleet configuration file. fleetd is configured entirely by environment variables, set on every start, so nothing can be edited by hand.
 
 `store.json` (on `main`) holds StartOS-side state:
 
-| Key                                 | Seeded                                | Changed by                                                                                        |
-| ----------------------------------- | ------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| `dbPassword`                        | at install                            | nothing                                                                                           |
-| `authSecretKey`, `encryptMasterKey` | at install, 32 random bytes as base64 | nothing. `encryptMasterKey` encrypts stored miner credentials: losing it makes them undecryptable |
-| `adminPassword`                     | unset                                 | **Set Admin Password**                                                                            |
-| `adminPasswordApplied`              | `false`                               | **Set Admin Password** (`false`, then `true` once applied); the `admin-account` oneshot (`true`)  |
-| `profile`                           | `mini`                                | **Performance Profile**                                                                           |
+| Key                    | Seeded                                | Changed by                                                                                       |
+| ---------------------- | ------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| `dbPassword`           | at install                            | nothing                                                                                          |
+| `encryptMasterKey`     | at install, 32 random bytes as base64 | nothing. It encrypts stored miner credentials: losing it makes them undecryptable                |
+| `adminPassword`        | unset                                 | **Set Admin Password**                                                                           |
+| `adminPasswordApplied` | `false`                               | **Set Admin Password** (`false`, then `true` once applied); the `admin-account` oneshot (`true`) |
+| `profile`              | `mini`                                | **Performance Profile**                                                                          |
 
 Environment re-asserted on every start includes `UPDATES_ENABLED=false`, `MARKET_DATA_ENABLED=false`, `ENABLE_VIRTUAL_MINERS=false`, `SESSION_COOKIE_SECURE=false` and `HTTP_TRUSTED_PROXY_CIDRS` set to loopback. The selected profile is read from upstream's own `deployment-files/profiles/<profile>.env` (shipped in the `fleet` image at `/app/profiles/`) over upstream's compose defaults. It supplies fleetd's pool, polling and query limits and the PostgreSQL `-c` flags (`shared_buffers`, `max_connections`, `work_mem` and the rest). `timescaledb-tune` is disabled, so the profile alone sizes PostgreSQL.
 
@@ -162,7 +166,6 @@ file_models:
   - main/store.json
 startos_managed_env_vars:
   - DB_PASSWORD
-  - AUTH_CLIENT_SECRET_KEY
   - ENCRYPT_SERVICE_MASTER_KEY
   - HTTP_LISTEN_ADDRESS
   - HTTP_TRUSTED_PROXY_CIDRS

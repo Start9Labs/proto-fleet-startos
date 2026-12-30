@@ -3,15 +3,7 @@ import { manifest } from '../manifest'
 import { storeJson } from '../fileModels/store.json'
 import { i18n } from '../i18n'
 import { sdk } from '../sdk'
-import { adminUsername, dbName, dbUser, pgPort } from '../utils'
-
-export const fleetdDbEnv = (dbPassword: string) => ({
-  DB_ADDRESS: `127.0.0.1:${pgPort}`,
-  DB_NAME: dbName,
-  DB_USERNAME: dbUser,
-  DB_PASSWORD: dbPassword,
-  DB_SSL_MODE: 'disable',
-})
+import { adminUsername, fleetdDbEnv } from '../utils'
 
 // Resets the sole super admin through fleetd's own break-glass command; fails
 // when the database is not running.
