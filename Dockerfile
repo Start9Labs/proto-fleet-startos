@@ -7,14 +7,14 @@
 # The release assets are pinned by sha256 and must match the proto-fleet
 # submodule's tag; see UPDATING.md.
 
-ARG PROTO_FLEET_VERSION=v0.6.0
+ARG PROTO_FLEET_VERSION=v0.7.0
 
-FROM nginx:1.29.0-alpine AS fetch
+FROM nginx:1.31.11-alpine AS fetch
 ARG PROTO_FLEET_VERSION
 ARG TARGETARCH
-ARG SERVER_SHA256_AMD64=aec809d19b5026735e94d59bebbbbec33273caacf8791ef11e13b3801a47afb5
-ARG SERVER_SHA256_ARM64=3b2d94a2c81478d46ffeb350d1fea2750880f06e7548d1eed3f02fa8d6a5d643
-ARG CLIENT_SHA256=5d83b6ea8a243ce5ec6f5047dad4aae0a644600a066e7f65beebee3442324319
+ARG SERVER_SHA256_AMD64=c7d8808ec2882ea89c174e299e22349c5c95df6c9ba9bb47a1900998d6f07535
+ARG SERVER_SHA256_ARM64=aa3ea34a0b6a502ce0a96447db0f39c7d56a3efa215ba409f57b67770e03b40d
+ARG CLIENT_SHA256=a2a862b60121c6d4972695bcbc40c1ea519ef1d9e73488320b79959173a816cf
 
 WORKDIR /fetch
 RUN set -eux; \
@@ -31,21 +31,21 @@ RUN set -eux; \
     mkdir server client; \
     tar -xzf server.tar.gz -C server; \
     tar -xzf client.tar.gz -C client; \
-    for bin in fleetd proto-plugin antminer-plugin asicrs-plugin; do \
+    for bin in fleetd fleet-db-transition proto-plugin antminer-plugin asicrs-plugin; do \
       mv "server/${bin}-${TARGETARCH}" "server/${bin}"; \
     done
 
-FROM nginx:1.29.0-alpine
+FROM nginx:1.31.11-alpine
 ARG PROTO_FLEET_VERSION
 
 # fleetd is dynamically linked against glibc.
 RUN apk add --no-cache gcompat
 
 WORKDIR /app
-COPY --from=fetch /fetch/server/fleetd /app/fleetd
+COPY --from=fetch /fetch/server/fleetd /fetch/server/fleet-db-transition /app/
 COPY --from=fetch /fetch/server/proto-plugin /fetch/server/antminer-plugin /fetch/server/asicrs-plugin /fetch/server/asicrs-config.yaml /app/plugins/
 COPY proto-fleet/deployment-files/profiles /app/profiles
-RUN chmod 755 /app/fleetd /app/plugins/*-plugin \
+RUN chmod 755 /app/fleetd /app/fleet-db-transition /app/plugins/*-plugin \
     && mkdir -p /app/firmware /app/command-artifacts /app/logs
 
 # The client build, and upstream's own nginx config for it (it proxies
