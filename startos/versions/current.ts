@@ -1,163 +1,61 @@
-import { IMPOSSIBLE, SubContainer, VersionInfo, z } from '@start9labs/start-sdk'
-import { storeJson } from '../fileModels/store.json'
-import type { manifest } from '../manifest'
-import { sdk } from '../sdk'
-import {
-  fleetdDbEnv,
-  hasPostgresData,
-  updateExtensionsCommand,
-  withPostgres,
-} from '../utils'
-
-const poolImportReport = z.object({
-  Unresolved: z
-    .array(
-      z.object({
-        Source: z.object({ Kind: z.string(), ID: z.string() }),
-        Reason: z.string(),
-      }),
-    )
-    .nullable(),
-})
-
-async function importPools(
-  fleet: SubContainer<typeof manifest>,
-  env: Record<string, string>,
-  organizationId: bigint,
-  psql: (sql: string) => Promise<{ stdout: string | Buffer }>,
-) {
-  const result = await fleet.exec(
-    [
-      '/app/fleet-db-transition',
-      'import-pool-configurations',
-      `--organization-id=${organizationId}`,
-    ],
-    { env, timeout: null },
-  )
-  const output = result.stdout.toString().trim()
-  if (result.exitCode !== 1 || !output) result.throw()
-
-  const { Unresolved } = poolImportReport.parse(JSON.parse(output))
-  const unresolved = Unresolved ?? []
-  if (unresolved.length === 0) result.throw()
-
-  // Only device readback is optional during pool import.
-  const blocked = unresolved.filter(
-    ({ Source }) => Source.Kind !== 'device_readback',
-  )
-  if (blocked.length > 0) {
-    const { stdout } = await psql(`
-      SELECT COALESCE(jsonb_object_agg(id, pool_name), '{}')
-      FROM pool WHERE org_id = ${organizationId}
-    `)
-    const names = z
-      .record(z.string(), z.string())
-      .parse(JSON.parse(stdout.toString()))
-    const details = blocked
-      .map(({ Source: { Kind, ID }, Reason }) => {
-        if (Kind !== 'operator_pool') return `${Kind} ${ID}: ${Reason}`
-        const name = names[ID] ? ` ${JSON.stringify(names[ID])}` : ''
-        return `Saved pool${name} (ID ${ID}): ${Reason}`
-      })
-      .join('\n')
-    throw new Error(
-      `Some saved pools cannot be moved to Proto Fleet 0.7.0. Correct or delete them in Proto Fleet, then update again.\n${details}`,
-    )
-  }
-  console.info(`Pool import report: ${output}`)
-}
+import { IMPOSSIBLE, VersionInfo } from '@start9labs/start-sdk'
 
 export const current = VersionInfo.of({
-  version: '0.7.0:0',
+  version: '0.8.0:0',
   releaseNotes: {
-    en_US: `Updated Proto Fleet to 0.7.0. Back up Proto Fleet before you update: the database is converted and cannot be downgraded. The update takes longer with a large history.
+    en_US: `Updated Proto Fleet to 0.8.0. If you are updating from 0.6, back up Proto Fleet first: the database is converted and cannot be downgraded.
 
-- Saved mining pools move to the new pool configurations. Your miners keep mining to their current pools; assign them a configuration in Proto Fleet to manage those pools from there.
-- New: filter and sort miners by pool configuration
-- New: schedules link to the results of the commands they ran
-- Fix: pools can be configured when Proto Fleet is opened over plain HTTP
-- Fix: slow miners get more time to answer before a reading is missed
-- Security: miner connections reject redirects, and credentials are kept out of the server logs
+- New: copy your saved pool configurations to a client's library without recalling the equipment
+- New: keep a miner's current pools when you allocate it to a client that has no default pool configuration
+- New: clients can save the pools a device reports to their own library
+- New: a failed pool connection test says what went wrong
+- Fix: connection tests work with pools that expect a subscription before the worker signs in
+- Fix: Avalon miners without a controllable LED, such as the Nano 3S, can be paired
 
-[Full release notes](https://github.com/block/proto-fleet/releases/tag/v0.7.0)`,
-    es_ES: `Proto Fleet actualizado a 0.7.0. Haga una copia de seguridad de Proto Fleet antes de actualizar: la base de datos se convierte y no se puede volver a una versión anterior. La actualización tarda más con un historial grande.
+[Full release notes](https://github.com/block/proto-fleet/releases/tag/v0.8.0)`,
+    es_ES: `Proto Fleet actualizado a 0.8.0. Si actualiza desde 0.6, haga antes una copia de seguridad de Proto Fleet: la base de datos se convierte y no se puede volver a una versión anterior.
 
-- Los pools de minería guardados pasan a las nuevas configuraciones de pool. Sus mineros siguen minando en sus pools actuales; asígneles una configuración en Proto Fleet para gestionar esos pools desde allí.
-- Novedad: filtrar y ordenar los mineros por configuración de pool
-- Novedad: las programaciones enlazan con los resultados de los comandos que ejecutaron
-- Corrección: se pueden configurar pools cuando Proto Fleet se abre por HTTP sin cifrar
-- Corrección: los mineros lentos disponen de más tiempo para responder antes de perder una lectura
-- Seguridad: las conexiones con los mineros rechazan redirecciones y las credenciales no aparecen en los registros del servidor
+- Novedad: copie sus configuraciones de pool guardadas a la biblioteca de un cliente sin retirarle los equipos
+- Novedad: conserve los pools actuales de un minero al asignarlo a un cliente sin configuración de pool predeterminada
+- Novedad: los clientes pueden guardar en su propia biblioteca los pools que informa un dispositivo
+- Novedad: una prueba de conexión fallida con un pool indica qué ha ocurrido
+- Corrección: las pruebas de conexión funcionan con pools que esperan una suscripción antes de que el worker inicie sesión
+- Corrección: se pueden emparejar los mineros Avalon sin LED controlable, como el Nano 3S
 
-[Notas de la versión completas](https://github.com/block/proto-fleet/releases/tag/v0.7.0)`,
-    de_DE: `Proto Fleet auf 0.7.0 aktualisiert. Sichern Sie Proto Fleet vor dem Update: Die Datenbank wird umgewandelt und lässt sich nicht zurückstufen. Mit großem Verlauf dauert das Update länger.
+[Notas de la versión completas](https://github.com/block/proto-fleet/releases/tag/v0.8.0)`,
+    de_DE: `Proto Fleet auf 0.8.0 aktualisiert. Wenn Sie von 0.6 aktualisieren, sichern Sie Proto Fleet vorher: Die Datenbank wird umgewandelt und lässt sich nicht zurückstufen.
 
-- Gespeicherte Mining-Pools werden in die neuen Pool-Konfigurationen übernommen. Ihre Miner schürfen weiter auf ihren aktuellen Pools; weisen Sie ihnen in Proto Fleet eine Konfiguration zu, um diese Pools dort zu verwalten.
-- Neu: Miner nach Pool-Konfiguration filtern und sortieren
-- Neu: Zeitpläne verlinken auf die Ergebnisse der ausgeführten Befehle
-- Behoben: Pools lassen sich konfigurieren, wenn Proto Fleet über einfaches HTTP geöffnet wird
-- Behoben: Langsame Miner haben mehr Zeit zu antworten, bevor ein Messwert ausfällt
-- Sicherheit: Verbindungen zu Minern lehnen Weiterleitungen ab, und Zugangsdaten erscheinen nicht mehr in den Serverprotokollen
+- Neu: Gespeicherte Pool-Konfigurationen in die Bibliothek eines Kunden kopieren, ohne die Geräte zurückzuholen
+- Neu: Die aktuellen Pools eines Miners beibehalten, wenn Sie ihn einem Kunden ohne Standard-Pool-Konfiguration zuweisen
+- Neu: Kunden können die von einem Gerät gemeldeten Pools in ihrer eigenen Bibliothek speichern
+- Neu: Ein fehlgeschlagener Pool-Verbindungstest nennt die Ursache
+- Behoben: Verbindungstests funktionieren mit Pools, die vor der Anmeldung des Workers ein Abonnement erwarten
+- Behoben: Avalon-Miner ohne steuerbare LED, etwa der Nano 3S, lassen sich koppeln
 
-[Vollständige Versionshinweise](https://github.com/block/proto-fleet/releases/tag/v0.7.0)`,
-    pl_PL: `Zaktualizowano Proto Fleet do 0.7.0. Przed aktualizacją wykonaj kopię zapasową Proto Fleet: baza danych jest konwertowana i nie można wrócić do starszej wersji. Aktualizacja trwa dłużej przy dużej historii.
+[Vollständige Versionshinweise](https://github.com/block/proto-fleet/releases/tag/v0.8.0)`,
+    pl_PL: `Zaktualizowano Proto Fleet do 0.8.0. Jeśli aktualizujesz z wersji 0.6, najpierw wykonaj kopię zapasową Proto Fleet: baza danych jest konwertowana i nie można wrócić do starszej wersji.
 
-- Zapisane pule wydobywcze są przenoszone do nowych konfiguracji pul. Koparki nadal kopią w swoich obecnych pulach; przypisz im konfigurację w Proto Fleet, aby zarządzać tymi pulami z tego miejsca.
-- Nowość: filtrowanie i sortowanie koparek według konfiguracji puli
-- Nowość: harmonogramy prowadzą do wyników wykonanych poleceń
-- Poprawka: pule można konfigurować, gdy Proto Fleet jest otwarte przez zwykłe HTTP
-- Poprawka: wolne koparki mają więcej czasu na odpowiedź, zanim odczyt zostanie pominięty
-- Bezpieczeństwo: połączenia z koparkami odrzucają przekierowania, a dane logowania nie trafiają do dzienników serwera
+- Nowość: kopiowanie zapisanych konfiguracji pul do biblioteki klienta bez odbierania mu sprzętu
+- Nowość: zachowanie obecnych pul koparki przy przydzielaniu jej klientowi bez domyślnej konfiguracji puli
+- Nowość: klienci mogą zapisać pule zgłaszane przez urządzenie we własnej bibliotece
+- Nowość: nieudany test połączenia z pulą podaje przyczynę
+- Poprawka: testy połączenia działają z pulami, które oczekują subskrypcji przed zalogowaniem workera
+- Poprawka: można sparować koparki Avalon bez sterowanej diody LED, takie jak Nano 3S
 
-[Pełne informacje o wydaniu](https://github.com/block/proto-fleet/releases/tag/v0.7.0)`,
-    fr_FR: `Proto Fleet mis à jour vers 0.7.0. Sauvegardez Proto Fleet avant la mise à jour : la base de données est convertie et ne peut pas revenir à une version antérieure. La mise à jour est plus longue avec un historique volumineux.
+[Pełne informacje o wydaniu](https://github.com/block/proto-fleet/releases/tag/v0.8.0)`,
+    fr_FR: `Proto Fleet mis à jour vers 0.8.0. Si vous effectuez la mise à jour depuis 0.6, sauvegardez d’abord Proto Fleet : la base de données est convertie et ne peut pas revenir à une version antérieure.
 
-- Les pools de minage enregistrés passent dans les nouvelles configurations de pool. Vos mineurs continuent de miner sur leurs pools actuels ; attribuez-leur une configuration dans Proto Fleet pour gérer ces pools depuis celui-ci.
-- Nouveau : filtrer et trier les mineurs par configuration de pool
-- Nouveau : les planifications renvoient aux résultats des commandes exécutées
-- Correction : les pools peuvent être configurés lorsque Proto Fleet est ouvert en HTTP simple
-- Correction : les mineurs lents disposent de plus de temps pour répondre avant qu’une mesure soit manquée
-- Sécurité : les connexions aux mineurs refusent les redirections et les identifiants n’apparaissent plus dans les journaux du serveur
+- Nouveau : copier vos configurations de pool enregistrées dans la bibliothèque d’un client sans lui retirer les équipements
+- Nouveau : conserver les pools actuels d’un mineur lorsque vous l’attribuez à un client sans configuration de pool par défaut
+- Nouveau : les clients peuvent enregistrer dans leur propre bibliothèque les pools signalés par un appareil
+- Nouveau : un test de connexion à un pool qui échoue en indique la cause
+- Correction : les tests de connexion fonctionnent avec les pools qui attendent un abonnement avant l’authentification du worker
+- Correction : les mineurs Avalon sans LED contrôlable, comme le Nano 3S, peuvent être appairés
 
-[Notes de version complètes](https://github.com/block/proto-fleet/releases/tag/v0.7.0)`,
+[Notes de version complètes](https://github.com/block/proto-fleet/releases/tag/v0.8.0)`,
   },
   migrations: {
-    // 0.7.0 no longer reads the pools 0.6 saved. Upstream's importer copies them
-    // to the new pool configurations, and must run before fleetd first starts.
-    up: async ({ effects }) => {
-      if (!(await hasPostgresData())) return
-
-      const { dbPassword, encryptMasterKey } = (await storeJson.read().once())!
-      const env = {
-        ...fleetdDbEnv(dbPassword),
-        DB_MAX_OPEN_CONNS: '20',
-        DB_MAX_IDLE_CONNS: '5',
-        SERVICE_MASTER_KEY: encryptMasterKey,
-        PLUGINS_DIR: '/app/plugins',
-      }
-      await withPostgres(effects, 'migrate-db', async (db, psql) => {
-        await db.execFail(updateExtensionsCommand, {
-          user: 'postgres',
-          timeout: null,
-        })
-        await sdk.SubContainer.withTemp(
-          effects,
-          { imageId: 'fleet' },
-          null,
-          'import-pools',
-          async (fleet) => {
-            await fleet.execFail(['/app/fleet-db-transition', 'migrate'], {
-              env,
-              timeout: null,
-            })
-            const { stdout } = await psql('SELECT id FROM organization')
-            for (const id of stdout.toString().split('\n').filter(Boolean)) {
-              await importPools(fleet, env, BigInt(id), psql)
-            }
-          },
-        )
-      })
-    },
+    up: async () => {},
     down: IMPOSSIBLE,
   },
 })
